@@ -40,8 +40,12 @@ module HomepageRedirect
   end
 end
 
-Jekyll::Hooks.register :site, :post_write do |site|
-  if Jekyll.env == "production" && site.config["url"] == "https://yunfan-li.github.io"
-    HomepageRedirect.write(site.dest)
+if __FILE__ == $PROGRAM_NAME
+  HomepageRedirect.write(File.expand_path(ARGV.fetch(0)))
+else
+  Jekyll::Hooks.register :site, :post_write do |site|
+    if Jekyll.env == "production" && site.config["url"] == "https://yunfan-li.github.io"
+      HomepageRedirect.write(site.dest)
+    end
   end
 end

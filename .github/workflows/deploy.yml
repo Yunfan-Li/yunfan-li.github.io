@@ -2,39 +2,67 @@ name: deploy
 
 on:
   push:
-    branches:
-      - master
-      - main
+    branches: [master, main]
+    paths:
+      - _plugins/homepage_redirect.rb
+      - .github/workflows/deploy.yml
   pull_request:
-    branches:
-      - master
-      - main
+    branches: [master, main]
+    paths:
+      - _plugins/homepage_redirect.rb
+      - .github/workflows/deploy.yml
   workflow_dispatch:
 
-permissions:
-  contents: write
+concurrency:
+  group: homepage-redirects-${{ github.ref }}
+  cancel-in-progress: false
 
 jobs:
   deploy:
-    # available images: https://github.com/actions/runner-images#available-images
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pages: write
     steps:
-    - name: Checkout 🛎️
-      uses: actions/checkout@v3
-    - name: Setup Ruby
-      uses: ruby/setup-ruby@v1
-      with:
-        ruby-version: '3.2.2'
-        bundler-cache: true
-    - name: Install and Build 🔧
-      run: |
-        pip3 install --upgrade jupyter
-        npm install -g mermaid.cli
-        export JEKYLL_ENV=production
-        bundle exec jekyll build
-    - name: Deploy 🚀
-      if: github.event_name != 'pull_request'
-      uses: JamesIves/github-pages-deploy-action@v4
-      with:
-        folder: _site
-
+      - uses: actions/checkout@v6
+        with:
+          path: source
+          persist-credentials: false
+      - name: Check out the static site with its archived downloads
+        uses: actions/checkout@v6
+        with:
+          ref: gh-pages
+          path: published
+          persist-credentials: ${{ github.event_name != 'pull_request' }}
+      - uses: ruby/setup-ruby@v1
+        with:
+          ruby-version: '3.4'
+      - name: Generate redirect pages
+        run: ruby source/_plugins/homepage_redirect.rb published
+      - name: Publish changed redirects
+        if: github.event_name != 'pull_request'
+        working-directory: published
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          git add -- .
+          if git diff --cached --quiet; then
+            echo "The published branch already contains these redirects."
+            exit 0
+          fi
+          git -c user.name=github-actions[bot] -c 'user.email=41898282+github-actions[bot]@users.noreply.github.com' commit -m "Refresh homepage redirects"
+          git push origin HEAD:gh-pages
+          gh api --method POST "repos/$GITHUB_REPOSITORY/pages/builds" --silent
+      - name: Verify the public homepage and CV redirects
+        if: github.event_name != 'pull_request'
+        run: |
+          for route in index.html cv/index.html; do
+            expected=$(sed -n 's/.*rel="canonical" href="\([^"]*\)".*/\1/p' "published/$route")
+            test -n "$expected"
+            for attempt in {1..24}; do
+              url="https://yunfan-li.github.io/${route%index.html}?check=$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT-$attempt"
+              if curl -fsS --max-time 12 "$url" -o "$RUNNER_TEMP/redirect.html" && grep -Fq "rel=\"canonical\" href=\"$expected\"" "$RUNNER_TEMP/redirect.html"; then break; fi
+              if [ "$attempt" -eq 24 ]; then echo "Missing public redirect to $expected"; exit 1; fi
+              sleep 10
+            done
+          done
